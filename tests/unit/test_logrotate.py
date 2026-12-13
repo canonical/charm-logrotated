@@ -231,14 +231,12 @@ class TestLogrotateHelper:
     )
     def test_read_config(self, logrotate, status, frequency, retention, cron_schedule, mocker):
         """Test read_config method."""
-        logrotate_crontab_config_content = dedent(
-            f"""\
+        logrotate_crontab_config_content = dedent(f"""\
             {status}
             {frequency}
             {retention}
             {cron_schedule}
-            """
-        )
+            """)
         mocker.patch(
             "lib_logrotate.open",
             mock.mock_open(read_data=logrotate_crontab_config_content),
@@ -381,26 +379,22 @@ class TestCronHelper:
         cron_config = cron()
         mock_open = mocker.patch("lib_cron.open")
         mock_handle = mock_open.return_value.__enter__.return_value
-        default_crontab_contents = dedent(
-            """
+        default_crontab_contents = dedent("""
             # some comment
             17 *\t* * * root cd / && run-parts --report /etc/cron.hourly
             25 6\t* * root test -x /usr/sbin/anacron || ( cd / && run-parts --report /etc/cron.daily )
             47 6\t* * 7 root test -x /usr/sbin/anacron || ( cd / && run-parts --report /etc/cron.weekly )
             52 6\t1 * * root test -x /usr/sbin/anacron || ( cd / && run-parts --report /etc/cron.monthly )
             #
-            """
-        )
-        updated_crontab_contents = dedent(
-            f"""
+            """)
+        updated_crontab_contents = dedent(f"""
             # some comment
             17 *\t* * * root cd / && run-parts --report /etc/cron.hourly
             {cron_daily_timestamp}\t* * root test -x /usr/sbin/anacron || ( cd / && run-parts --report /etc/cron.daily )
             47 6\t* * 7 root test -x /usr/sbin/anacron || ( cd / && run-parts --report /etc/cron.weekly )
             52 6\t1 * * root test -x /usr/sbin/anacron || ( cd / && run-parts --report /etc/cron.monthly )
             #
-            """  # noqa
-        )
+            """)  # noqa
         mock_handle.read.return_value = default_crontab_contents
         cron_config.write_to_crontab(cron_daily_timestamp)
 
@@ -498,14 +492,10 @@ class TestCronHelper:
             [mock.call(file) for file in expected_files_to_be_removed], any_order=True
         )
         mock_open.assert_called_once_with("/etc/cron.weekly/charm-logrotate", "w")
-        mock_handle.write.assert_called_once_with(
-            dedent(
-                """\
+        mock_handle.write.assert_called_once_with(dedent("""\
                 #!/bin/bash
                 /usr/bin/sudo /usr/bin/juju-run unit-logrotated/0 "/mock/unit-logrotated-0/.venv/bin/python3 /mock/unit-logrotated-0/charm/lib/lib_cron.py"
-                """
-            )
-        )
+                """))
         mock_chmod.assert_called_once_with("/etc/cron.weekly/charm-logrotate", 0o755)
 
     def test_install_cronjob_juju3(self, cron, mock_local_unit, mocker):
@@ -550,14 +540,10 @@ class TestCronHelper:
         )
         mock_open.assert_called_once_with("/etc/cron.weekly/charm-logrotate", "w")
         # should be juju-exec under juju3
-        mock_handle.write.assert_called_once_with(
-            dedent(
-                """\
+        mock_handle.write.assert_called_once_with(dedent("""\
                 #!/bin/bash
                 /usr/bin/sudo /usr/bin/juju-exec unit-logrotated/0 "/mock/unit-logrotated-0/.venv/bin/python3 /mock/unit-logrotated-0/charm/lib/lib_cron.py"
-                """
-            )
-        )
+                """))
         mock_chmod.assert_called_once_with("/etc/cron.weekly/charm-logrotate", 0o755)
 
     def test_install_cronjob_removes_etc_config_when_cronjob_disabled(self, cron, mocker):
@@ -594,14 +580,12 @@ class TestCronHelper:
     )
     def test_cron_read_config(self, cron, status, frequency, retention, cron_schedule, mocker):
         """Test cronjob read_config method."""
-        logrotate_crontab_config_content = dedent(
-            f"""\
+        logrotate_crontab_config_content = dedent(f"""\
             {status}
             {frequency}
             {retention}
             {cron_schedule}
-            """
-        )
+            """)
         mocker.patch("lib_cron.open", mock.mock_open(read_data=logrotate_crontab_config_content))
         mocker.patch("lib_cron.os.path.isfile", return_value=True)
 
