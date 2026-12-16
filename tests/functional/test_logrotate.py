@@ -1,46 +1,61 @@
-#!/usr/bin/python3.6
+#!/usr/bin/python3
 """Main module for functional testing."""
 
 import json
 import os
 import time
 
+import jubilant
 import pytest
-import pytest_asyncio
 import tenacity
 
-pytestmark = pytest.mark.asyncio
-SERIES = ["focal", "jammy", "noble"]
+SERIES = ["resolute", "noble", "jammy", "focal"]
+
+# Juju 3.x uses bases instead of series names.
+SERIES_TO_BASE = {
+    "resolute": "ubuntu@26.04",
+    "noble": "ubuntu@24.04",
+    "jammy": "ubuntu@22.04",
+    "focal": "ubuntu@20.04",
+}
 
 ############
 # FIXTURES #
 ############
 
 
-@pytest_asyncio.fixture(scope="module", params=SERIES)
-async def deploy_app(request, model):
-    """Deploy the logrotate charm as a subordinate of ubuntu."""
+@pytest.fixture(scope="module", params=SERIES)
+def deploy_app(request, juju):
+    """Deploy the logrotate charm as a subordinate of ubuntu.
+
+    Yields the application name of the deployed logrotate charm.
+    """
     release = request.param
+    base = SERIES_TO_BASE[release]
+    ubuntu_app = "ubuntu-{}".format(release)
+    logrotate_app = "logrotate-{}".format(release)
 
-    await model.deploy(
-        "ubuntu", application_name="ubuntu-" + release, series=release, channel="stable"
-    )
-    logrotate_app = await model.deploy(
-        os.getenv(f"CHARM_PATH_{release.upper()}"),
-        application_name="logrotate-" + release,
-        series=release,
-        num_units=0,
-    )
-    await model.add_relation("ubuntu-" + release, "logrotate-" + release)
+    juju.deploy("ubuntu", ubuntu_app, base=base, channel="stable")
+    juju.deploy(os.getenv("CHARM_PATH_{}".format(release.upper())), logrotate_app, base=base)
+    juju.integrate(ubuntu_app, logrotate_app)
 
-    await model.block_until(lambda: logrotate_app.status == "active")
+    juju.wait(lambda status: jubilant.all_active(status, logrotate_app), timeout=1200)
     yield logrotate_app
 
 
-@pytest_asyncio.fixture(scope="module")
-async def unit(deploy_app):
-    """Return the logrotate unit we've deployed."""
-    return deploy_app.units.pop()
+@pytest.fixture(scope="module")
+def unit(juju, deploy_app):
+    """Return the name of the logrotate unit we've deployed."""
+    return next(iter(juju.status().get_units(deploy_app)))
+
+
+def set_config_and_wait(juju, app, config):
+    """Apply config to an application and wait until it settles as active."""
+    juju.config(app, config)
+    juju.wait(
+        lambda status: jubilant.all_active(status, app) and jubilant.all_agents_idle(status, app),
+        timeout=300,
+    )
 
 
 def parse_logrotate_config(content):
@@ -61,7 +76,7 @@ def parse_logrotate_config(content):
     return configs
 
 
-async def change_override_option(app, model, path, **directives):
+def change_override_option(juju, app, path, **directives):
     """Apply changes to override option."""
     test_size = directives.get("size")
     test_rotate = directives.get("rotate")
@@ -73,11 +88,9 @@ async def change_override_option(app, model, path, **directives):
         test_override_option["rotate"] = test_rotate
     if test_interval:
         test_override_option["interval"] = test_interval
-    test_override_option_string = json.dumps([test_override_option])
 
-    await app.set_config({"override": test_override_option_string})
-    await model.block_until(lambda: app.status == "active")
-    time.sleep(5)  # blocking is not enough, gives some time for the config to change
+    set_config_and_wait(juju, app, {"override": json.dumps([test_override_option])})
+    time.sleep(5)  # waiting is not enough, gives some time for the config to change
 
 
 #########
@@ -85,37 +98,41 @@ async def change_override_option(app, model, path, **directives):
 #########
 
 
-async def test_deploy(deploy_app):
-    """Tst the deployment."""
-    assert deploy_app.status == "active"
+def test_deploy(juju, deploy_app):
+    """Test the deployment."""
+    assert juju.status().apps[deploy_app].is_active
 
 
-async def test_configure_cron_daily(deploy_app):
+def test_configure_cron_daily(juju, deploy_app):
     """Test configuring cron.daily schedule for the deployment."""
-    await deploy_app.set_config({"logrotate-cronjob-frequency": "daily"})
-    await deploy_app.set_config({"update-cron-daily-schedule": "set,07:00"})
-    config = await deploy_app.get_config()
+    set_config_and_wait(
+        juju,
+        deploy_app,
+        {"logrotate-cronjob-frequency": "daily", "update-cron-daily-schedule": "set,07:00"},
+    )
+    config = juju.config(deploy_app)
 
-    assert config["logrotate-cronjob-frequency"]["value"] == "daily"
-    assert config["update-cron-daily-schedule"]["value"] == "set,07:00"
+    assert config["logrotate-cronjob-frequency"] == "daily"
+    assert config["update-cron-daily-schedule"] == "set,07:00"
 
-    assert deploy_app.status == "active"
+    set_config_and_wait(
+        juju,
+        deploy_app,
+        {
+            "logrotate-cronjob-frequency": "daily",
+            "update-cron-daily-schedule": "random,06:00,08:20",
+        },
+    )
+    config = juju.config(deploy_app)
 
-    await deploy_app.set_config({"logrotate-cronjob-frequency": "daily"})
-    await deploy_app.set_config({"update-cron-daily-schedule": "random,06:00,08:20"})
-    config = await deploy_app.get_config()
-
-    assert config["logrotate-cronjob-frequency"]["value"] == "daily"
-    assert config["update-cron-daily-schedule"]["value"] == "random,06:00,08:20"
-
-    assert deploy_app.status == "active"
+    assert config["logrotate-cronjob-frequency"] == "daily"
+    assert config["update-cron-daily-schedule"] == "random,06:00,08:20"
 
 
-async def test_reconfigure_cronjob_frequency(model, deploy_app, unit, jujutools):
+def test_reconfigure_cronjob_frequency(juju, deploy_app, unit, file_exists):
     """Test reconfiguration of cronjob frequency."""
-    await deploy_app.set_config({"logrotate-cronjob-frequency": "weekly"})
-    await model.block_until(lambda: deploy_app.status == "active")
-    config = await deploy_app.get_config()
+    set_config_and_wait(juju, deploy_app, {"logrotate-cronjob-frequency": "weekly"})
+    config = juju.config(deploy_app)
 
     # Retry because test fails sometimes when cron file isn't ready yet
     for attempt in tenacity.Retrying(
@@ -123,56 +140,47 @@ async def test_reconfigure_cronjob_frequency(model, deploy_app, unit, jujutools)
         wait=tenacity.wait_exponential(multiplier=1, min=2, max=10),
     ):
         with attempt:
-            result = await jujutools.run_command("test -f /etc/cron.weekly/charm-logrotate", unit)
-            weekly_cronjob_exists = result["return-code"] == 0
-            assert weekly_cronjob_exists
+            assert file_exists("/etc/cron.weekly/charm-logrotate", unit)
 
-    result = await jujutools.run_command("test -f /etc/cron.daily/charm-logrotate", unit)
-    daily_cronjob_exists = result["return-code"] == 0
-
-    assert config["logrotate-cronjob-frequency"]["value"] == "weekly"
-    assert not daily_cronjob_exists
+    assert config["logrotate-cronjob-frequency"] == "weekly"
+    assert not file_exists("/etc/cron.daily/charm-logrotate", unit)
 
 
-async def test_configure_override_01(model, deploy_app, jujutools, unit):
+def test_configure_override_01(juju, deploy_app, unit, file_contents):
     """Test configuring override for the deployment (interval)."""
     test_path = "/etc/logrotate.d/apt"
     test_rotate = 100
     test_interval = "monthly"
-    await change_override_option(
-        deploy_app, model, test_path, rotate=test_rotate, interval=test_interval
-    )
-    logrotate_config_content = await jujutools.file_contents(test_path, unit)
-    logrotate_config_content = parse_logrotate_config(logrotate_config_content)
+    change_override_option(juju, deploy_app, test_path, rotate=test_rotate, interval=test_interval)
+    logrotate_config_content = parse_logrotate_config(file_contents(test_path, unit))
     for config in logrotate_config_content:
         assert test_interval in config
         assert f"rotate {test_rotate}" in config
 
 
-async def test_configure_override_02(model, deploy_app, jujutools, unit):
+def test_configure_override_02(juju, deploy_app, unit, file_contents):
     """Test configuring override for the deployment (interval and size)."""
     # test path | rotate | interval | size, size should take precedence over interval
     test_path = "/etc/logrotate.d/apt"
     test_size = "100M"
     test_rotate = 5
     test_interval = "monthly"
-    await change_override_option(
+    change_override_option(
+        juju,
         deploy_app,
-        model,
         test_path,
         rotate=test_rotate,
         interval=test_interval,
         size=test_size,
     )
-    logrotate_config_content = await jujutools.file_contents(test_path, unit)
-    logrotate_config_content = parse_logrotate_config(logrotate_config_content)
+    logrotate_config_content = parse_logrotate_config(file_contents(test_path, unit))
     for config in logrotate_config_content:
         assert test_interval not in config
         assert f"size {test_size}" in config
         assert f"rotate {test_rotate}" in config
 
 
-async def test_configure_override_03(model, deploy_app, jujutools, unit):
+def test_configure_override_03(juju, deploy_app, unit, file_contents):
     """Test configuring override for the deployment (interval -> size)."""
     # Changing from size to interval, and the size should be removed when it's
     # not in override.
@@ -181,18 +189,15 @@ async def test_configure_override_03(model, deploy_app, jujutools, unit):
     test_path = "/etc/logrotate.d/apt"
     test_size = "100k"
     test_rotate = 10
-    await change_override_option(deploy_app, model, test_path, rotate=test_rotate, size=test_size)
+    change_override_option(juju, deploy_app, test_path, rotate=test_rotate, size=test_size)
 
     # test path | rotate | interval
     test_size = "100k"
     test_rotate = 20
     test_interval = "daily"
-    await change_override_option(
-        deploy_app, model, test_path, rotate=test_rotate, interval=test_interval
-    )
+    change_override_option(juju, deploy_app, test_path, rotate=test_rotate, interval=test_interval)
 
-    logrotate_config_content = await jujutools.file_contents(test_path, unit)
-    logrotate_config_content = parse_logrotate_config(logrotate_config_content)
+    logrotate_config_content = parse_logrotate_config(file_contents(test_path, unit))
     for config in logrotate_config_content:
         assert test_interval in config
         assert f"size {test_size}" not in config

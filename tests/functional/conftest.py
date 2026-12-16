@@ -5,66 +5,74 @@ Reusable pytest fixtures for functional testing.
 Environment variables
 ---------------------
 
-test_preserve_model:
-if set, the testing model won't be torn down at the end of the testing session
+PYTEST_KEEP_MODEL:
+    If set, the testing model won't be torn down at the end of the testing session.
+
+PYTEST_CLOUD_NAME:
+    Name of the cloud to use for the model.
+
+PYTEST_CLOUD_REGION:
+    Cloud region. If set alongside PYTEST_CLOUD_NAME, the two are combined as
+    ``cloud/region`` when adding the model.
+
+PYTEST_CLOUD_CREDENTIAL:
+    Credential name to use when adding the model.
 """
 
-import asyncio
 import os
-import subprocess
 import uuid
 
-import pytest_asyncio
-from juju.controller import Controller
-from juju_tools import JujuTools
+import jubilant
+import pytest
 
 
-@pytest_asyncio.fixture(scope="module")
-def event_loop():
-    """Override the default pytest event loop.
+@pytest.fixture(scope="module")
+def juju():
+    """Create a temporary Juju model and yield a :class:`jubilant.Juju` instance.
 
-    Do this too allow for fixtures using a broader scope.
+    Destroys the model after the tests complete unless ``PYTEST_KEEP_MODEL`` is set.
     """
-    loop = asyncio.get_event_loop_policy().new_event_loop()
-    asyncio.set_event_loop(loop)
-    loop.set_debug(True)
-    yield loop
-    loop.close()
-    asyncio.set_event_loop(None)
-
-
-@pytest_asyncio.fixture(scope="module")
-async def controller():
-    """Connect to the current controller."""
-    _controller = Controller()
-    await _controller.connect_current()
-    yield _controller
-    await _controller.disconnect()
-
-
-@pytest_asyncio.fixture(scope="module")
-async def model(controller):
-    """Live only for the duration of the test."""
-    model_name = "functest-{}".format(str(uuid.uuid4())[-12:])
-    _model = await controller.add_model(
-        model_name,
-        cloud_name=os.getenv("PYTEST_CLOUD_NAME"),
-        region=os.getenv("PYTEST_CLOUD_REGION"),
+    model_name = "functest-{}".format(uuid.uuid4().hex[:12])
+    cloud_name = os.getenv("PYTEST_CLOUD_NAME")
+    cloud_region = os.getenv("PYTEST_CLOUD_REGION")
+    credential = os.getenv("PYTEST_CLOUD_CREDENTIAL")
+    cloud_arg = (
+        "{}/{}".format(cloud_name, cloud_region) if cloud_name and cloud_region else cloud_name
     )
-    # https://github.com/juju/python-libjuju/issues/267
-    subprocess.check_call(["juju", "models"])
-    while model_name not in await controller.list_models():
-        await asyncio.sleep(1)
-    yield _model
-    await _model.disconnect()
+
+    juju = jubilant.Juju()
+    juju.add_model(model_name, cloud=cloud_arg, credential=credential)
+    yield juju
     if not os.getenv("PYTEST_KEEP_MODEL"):
-        await controller.destroy_model(model_name)
-        while model_name in await controller.list_models():
-            await asyncio.sleep(1)
+        juju.destroy_model(model_name)
 
 
-@pytest_asyncio.fixture(scope="module")
-async def jujutools(controller, model):
-    """Juju tools."""
-    tools = JujuTools(controller, model)
-    return tools
+@pytest.fixture
+def file_contents(juju):
+    """Return the contents of a file on a remote unit.
+
+    :param path: Absolute file path on the remote unit.
+    :param unit: Unit name, e.g. ``logrotate-noble/0``.
+    """
+
+    def _file_contents(path, unit):
+        return juju.exec("cat {}".format(path), unit=unit).stdout
+
+    return _file_contents
+
+
+@pytest.fixture
+def file_exists(juju):
+    """Return whether a file exists on a remote unit.
+
+    ``juju.exec`` raises on a non-zero exit code, so the check always exits 0
+    and reports the result on stdout instead.
+
+    :param path: Absolute file path on the remote unit.
+    :param unit: Unit name, e.g. ``logrotate-noble/0``.
+    """
+
+    def _file_exists(path, unit):
+        return juju.exec('[ -f "{}" ] && echo 1 || echo 0'.format(path), unit=unit).stdout == "1\n"
+
+    return _file_exists
