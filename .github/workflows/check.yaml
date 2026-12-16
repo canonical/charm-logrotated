@@ -294,6 +294,7 @@ jobs:
           python3 -m venv .venv
           .venv/bin/python -m pip install --upgrade pip
           .venv/bin/python -m pip install coverage[toml] pylint flake8
+          sudo python3 -m pip install pylint
 
           for f in $(find -name '*requirements.txt'); do
               echo "${f}"
