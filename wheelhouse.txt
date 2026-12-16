@@ -1,0 +1,3 @@
+# https://github.com/juju/charm-tools/pull/696
+Cython>=3.1,<4;python_version >= '3.12'
+Cython<3.1;python_version < '3.12'
