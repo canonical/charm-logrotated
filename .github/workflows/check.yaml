@@ -359,3 +359,5 @@ jobs:
           branchdir: ${{ github.workspace }}
           ticsAuthToken: ${{ secrets.TICSAUTHTOKEN }}
           installTics: true
+          tmpdir: ${{ runner.temp }}/tics-debug
+          additionalFlags: -log 9
