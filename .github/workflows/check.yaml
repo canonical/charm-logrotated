@@ -340,6 +340,15 @@ jobs:
 
           fi
 
+      - name: Check TICS Python tools
+        run: |
+          command -v python
+          python --version
+          command -v pylint
+          pylint --version
+          command -v flake8
+          flake8 --version
+
       - name: Run TICS analysis
         uses: tiobe/tics-github-action@v3
         with:
